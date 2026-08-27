@@ -21,7 +21,10 @@
 
       <!-- top-right nav -->
       <nav class="hero-nav">
-        <v-btn class="nav-pill" rounded="xl" variant="flat" disabled>
+        <v-btn
+          class="nav-pill" rounded="xl" variant="flat"
+          href="https://arxiv.org/abs/2608.25405" target="_blank"
+        >
           <v-icon start size="22">mdi-file-document-outline</v-icon> arXiv
         </v-btn>
         <v-btn
