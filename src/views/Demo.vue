@@ -14,8 +14,18 @@
 
   <div v-if="!isSmallScreen" class="controls">
     <v-card class="controls-card">
-      <v-card-title class="text-subtitle-1">LAC G1 · Live Demo</v-card-title>
+      <v-card-title class="text-subtitle-1">LAC · Live Demo</v-card-title>
       <v-card-text class="py-0 controls-body">
+        <!-- robot switch: a full page load (the demo has no sim teardown; switching in place
+             would leak the wasm instance) -->
+        <div class="robots mb-2">
+          <v-btn v-for="r in robotChoices" :key="r.name" size="small" class="robot-btn"
+            :color="r.name === robotName ? 'primary' : undefined"
+            :variant="r.name === robotName ? 'flat' : 'tonal'"
+            :href="r.name === robotName ? undefined : `/demo?robot=${r.name}`">
+            {{ r.label }}
+          </v-btn>
+        </div>
         <div class="text-caption mb-1">
           MuJoCo-style interaction: <b>double-click</b> a link to select it, then
           <b>Ctrl + left-drag</b> applies a torque, <b>Ctrl + right-drag</b> applies a force at
@@ -89,13 +99,18 @@
 <script>
 import { MuJoCoDemo } from '@/simulation/main.js';
 import loadMujoco from 'mujoco-js';
-import { DEFAULT_BASE_HEIGHT, DEFAULT_STIFFNESS_5, STIFFNESS_LIN_RANGE, STIFFNESS_ANG_RANGE } from '@/simulation/lac/constants.js';
+import {
+  DEFAULT_BASE_HEIGHT, DEFAULT_STIFFNESS_5, STIFFNESS_LIN_RANGE, STIFFNESS_ANG_RANGE, ROBOT_LABELS,
+} from '@/simulation/lac/constants.js';
+import { robotFromLocation } from '@/simulation/lac/robot.js';
 
 export default {
   name: 'DemoPage',
   data: () => ({
     state: 0,
     extra_error_message: '',
+    robotName: robotFromLocation(),
+    robotChoices: Object.entries(ROBOT_LABELS).map(([name, label]) => ({ name, label })),
     presets: [],
     currentPreset: -1,
     baseHeight: DEFAULT_BASE_HEIGHT,
@@ -175,8 +190,17 @@ export default {
     applyPreset(i) {
       const p = this.presets[i];
       if (!p || !this.demo) return;
-      this.demo.lacCmd.waistYaw[0] = p.waist_yaw;
-      this.demo.lacCmd.refArm10.set(p.arm10);
+      // presets give the waist (robot.waist_joint_names) and arm (robot.arm_joint_names)
+      // references; the 23-DoF file uses the older keys waist_yaw / arm10.
+      const c = this.demo.lacCmd;
+      const waist = p.waist ?? [p.waist_yaw];
+      const arm = p.arm ?? p.arm10;
+      if (waist.length !== c.waist.length || arm.length !== c.refArm.length) {
+        console.error(`preset ${i}: waist ${waist.length} / arm ${arm.length} values, robot needs ${c.waist.length} / ${c.refArm.length}`);
+        return;
+      }
+      c.waist.set(waist);
+      c.refArm.set(arm);
       // each real-robot demo was designed at a specific stance height — apply it too
       if (typeof p.base_height === 'number') {
         this.baseHeight = p.base_height;
@@ -215,5 +239,7 @@ export default {
 .status-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .status-name { font-weight: 600; font-size: 0.8rem; }
 .presets { display: flex; flex-wrap: wrap; gap: 4px; }
+.robots { display: flex; gap: 8px; }
+.robot-btn { flex: 1; text-transform: none; letter-spacing: normal; }
 .preset-chip { min-width: 26px; justify-content: center; }
 </style>

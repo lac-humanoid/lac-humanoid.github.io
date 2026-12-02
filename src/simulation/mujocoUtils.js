@@ -3,9 +3,6 @@ import { Reflector } from './utils/Reflector.js';
 import { PolicyRunner } from './policyRunner.js';
 import { toFloatArray } from './utils/math.js';
 import { LacPolicyRunner } from './lac/policyRunner.js';
-import {
-  JOINT_NAMES_23DOF, JOINT_NAMES_ART, DEFAULT_JOINT_POS_23, STIFFNESS_23, DAMPING_23,
-} from './lac/constants.js';
 
 const MOTION_INDEX_FORMAT = 'tracking-motion-index-v1';
 
@@ -128,11 +125,16 @@ export async function reloadPolicy(policy_path, options = {}) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 
-  const response = await fetch(policy_path);
-  if (!response.ok) {
-    throw new Error(`Failed to load policy config from ${policy_path}: ${response.status}`);
+  let config;
+  if (typeof policy_path === 'string') {
+    const response = await fetch(policy_path);
+    if (!response.ok) {
+      throw new Error(`Failed to load policy config from ${policy_path}: ${response.status}`);
+    }
+    config = await response.json();
+  } else {
+    config = { ...policy_path };   // config object (the LAC demo builds it from the robot table)
   }
-  const config = await response.json();
   if (options?.onnxPath) {
     config.onnx = { ...(config.onnx ?? {}), path: options.onnxPath };
   }
@@ -218,46 +220,49 @@ export async function reloadPolicy(policy_path, options = {}) {
 }
 
 // ---- LAC deploy path ----
-// Build the LacPolicyRunner, the ART-order joint maps for obs, and the standing
-// init pose. The viewer's external-PD control loop is driven by the J23 mapping
-// (configureJointMappings) + kp/kd, identical to the stock path.
+// Build the LacPolicyRunner, the ISAAC-order joint maps for obs, and the standing init pose,
+// all from the robot table (demo.robot). The viewer's external-PD control loop is driven by
+// the policy-order mapping (configureJointMappings) + kp/kd, identical to the stock path.
 export function setLacInitialPose(demo) {
+  const robot = demo.robot;
   demo.simulation.resetData();
   const qpos = demo.simulation.qpos;
   const qvel = demo.simulation.qvel;
-  qpos[0] = 0.0; qpos[1] = 0.0; qpos[2] = 0.793;     // base pos
+  qpos[0] = 0.0; qpos[1] = 0.0; qpos[2] = robot.init_base_z;   // base pos
   qpos[3] = 1.0; qpos[4] = 0.0; qpos[5] = 0.0; qpos[6] = 0.0;  // base quat (w,x,y,z)
+  const legs = new Set(robot.legIndex);
   for (let i = 0; i < demo.numActions; i++) {
-    // Legs (J23 idx 0-11) get up-to-±5° init noise: an exactly-zero symmetric leg state
-    // triggers a slow postural lean when standing long (user observation). Init-only —
-    // the gait never revisits the exact-zero state afterwards.
-    const noise = i < 12 ? (Math.random() * 2 - 1) * (5 * Math.PI / 180) : 0;
-    qpos[demo.qpos_adr_policy[i]] = DEFAULT_JOINT_POS_23[i] + noise;   // J23 order
+    // Leg joints get up-to-±5° init noise: an exactly-zero symmetric leg state triggers a
+    // slow postural lean when standing long (user observation). Init-only — the gait never
+    // revisits the exact-zero state afterwards.
+    const noise = legs.has(i) ? (Math.random() * 2 - 1) * (5 * Math.PI / 180) : 0;
+    qpos[demo.qpos_adr_policy[i]] = robot.default_joint_pos[i] + noise;   // policy order
   }
   for (let i = 0; i < qvel.length; i++) qvel[i] = 0.0;
   demo.simulation.forward();
 }
 
 async function reloadLacPolicy(config) {
-  // J23 mapping -> ctrl/qpos/qvel adr + numActions (drives the external-PD loop).
-  configureJointMappings(this, JOINT_NAMES_23DOF);
-  // ART mapping -> qpos/qvel adr for joint_pos_rel / joint_vel_rel obs terms.
+  const robot = this.robot;
+  // policy-order mapping -> ctrl/qpos/qvel adr + numActions (drives the external-PD loop).
+  configureJointMappings(this, robot.policy_joint_names);
+  // ISAAC-order mapping -> qpos/qvel adr for joint_pos_rel / joint_vel_rel obs terms.
   this.qpos_adr_art = [];
   this.qvel_adr_art = [];
-  for (const name of JOINT_NAMES_ART) {
+  for (const name of robot.isaac_joint_names) {
     const jointIdx = this.jointNamesMJC.indexOf(name);
-    if (jointIdx < 0) throw new Error(`LAC ART joint "${name}" not found in model`);
+    if (jointIdx < 0) throw new Error(`LAC joint "${name}" not found in model`);
     this.qpos_adr_art.push(this.model.jnt_qposadr[jointIdx]);
     this.qvel_adr_art.push(this.model.jnt_dofadr[jointIdx]);
   }
-  this.defaultJposPolicy = Float32Array.from(DEFAULT_JOINT_POS_23);
-  this.kpPolicy = Float32Array.from(STIFFNESS_23);
-  this.kdPolicy = Float32Array.from(DAMPING_23);
+  this.defaultJposPolicy = Float32Array.from(robot.default_joint_pos);
+  this.kpPolicy = Float32Array.from(robot.kp);
+  this.kdPolicy = Float32Array.from(robot.kd);
   this.control_type = 'joint_position';
 
   setLacInitialPose(this);
 
-  this.policyRunner = new LacPolicyRunner(config);
+  this.policyRunner = new LacPolicyRunner(config, robot);
   await this.policyRunner.init();
   this.policyRunner.reset();
 
@@ -613,14 +618,16 @@ function configureJointMappings(demo, jointNames) {
   demo.defaultJposPolicy.fill(0.0);
 }
 
-export async function downloadExampleScenesFolder(mujoco) {
-  const response = await fetch('/examples/scenes/files.json');
-  const allFiles = await response.json();
-
+// Download the given scene files (paths relative to /examples/scenes/, from the robot table:
+// the robot's XML and the meshes it references) into the MuJoCo virtual file system.
+export async function downloadExampleScenesFolder(mujoco, allFiles) {
   const requests = allFiles.map((url) => fetch('/examples/scenes/' + url));
   const responses = await Promise.all(requests);
 
   for (let i = 0; i < responses.length; i++) {
+    if (!responses[i].ok) {
+      throw new Error(`Failed to load scene file ${allFiles[i]}: ${responses[i].status}`);
+    }
     let split = allFiles[i].split('/');
     let working = '/working/';
     for (let f = 0; f < split.length - 1; f++) {

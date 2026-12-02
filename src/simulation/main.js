@@ -2,9 +2,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { DragStateManager } from './utils/DragStateManager.js';
 import { downloadExampleScenesFolder, getPosition, getQuaternion, toMujocoPos, reloadScene, reloadPolicy, setLacInitialPose } from './mujocoUtils.js';
-import { DEFAULT_BASE_HEIGHT, DEFAULT_STIFFNESS_5, DEFAULT_JOINT_POS_23 } from './lac/constants.js';
-
-const defaultPolicy = "/examples/checkpoints/lac/policy.json";
+import { DEFAULT_BASE_HEIGHT, DEFAULT_STIFFNESS_5 } from './lac/constants.js';
+import { loadRobot, robotFromLocation } from './lac/robot.js';
 
 export class MuJoCoDemo {
   constructor(mujoco) {
@@ -14,14 +13,18 @@ export class MuJoCoDemo {
 
     this.params = { paused: true };
     // LAC command state — mutated by the Demo.vue UI, read by readPolicyState() each step.
+    // waist (robot.waist_joint_names) and refArm (robot.arm_joint_names) are set in init(),
+    // once the robot table is loaded, to the robot's default pose.
     this.lacCmd = {
       linVel: new Float32Array([0, 0]),
       angVel: new Float32Array([0]),
-      waistYaw: new Float32Array([0]),
+      waist: null,
       baseHeight: new Float32Array([DEFAULT_BASE_HEIGHT]),
-      refArm10: Float32Array.from(DEFAULT_JOINT_POS_23.slice(13, 23)),
+      refArm: null,
       stiffness5: Float32Array.from(DEFAULT_STIFFNESS_5),
     };
+    this.robotName = robotFromLocation();
+    this.robot = null;
     this.policyRunner = null;
     this.kpPolicy = null;
     this.kdPolicy = null;
@@ -29,7 +32,7 @@ export class MuJoCoDemo {
     this.model = null;
     this.data = null;
     this.simulation = null;
-    this.currentPolicyPath = defaultPolicy;
+    this.currentPolicyPath = null;
 
     this.bodies = {};
     this.lights = {};
@@ -111,10 +114,13 @@ export class MuJoCoDemo {
   }
 
   async init() {
-    await downloadExampleScenesFolder(this.mujoco);
-    await this.reloadScene('lac_g1_23dof/g1_23dof.xml');
+    this.robot = await loadRobot(this.robotName);
+    this.lacCmd.waist = Float32Array.from(this.robot.defaultWaist);
+    this.lacCmd.refArm = Float32Array.from(this.robot.defaultArm);
+    await downloadExampleScenesFolder(this.mujoco, this.robot.files);
+    await this.reloadScene(this.robot.scene);
     this.updateFollowBodyId();
-    await this.reloadPolicy(defaultPolicy);
+    await this.reloadPolicy({ lac: true, onnx: { path: this.robot.onnx }, presets_path: this.robot.presets });
     this.alive = true;
   }
 
@@ -126,7 +132,7 @@ export class MuJoCoDemo {
 
     console.log('timestep:', this.timestep, 'decimation:', this.decimation);
 
-    await this.reloadPolicy(this.currentPolicyPath ?? defaultPolicy);
+    await this.reloadPolicy(this.currentPolicyPath);
     this.alive = true;
   }
 
