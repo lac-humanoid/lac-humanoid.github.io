@@ -51,6 +51,7 @@
           Yang Liu, Zhongkai Gu, Wei Zhu, Mitsuhiro Hayashibe
         </p>
         <p class="hero-affil">Tohoku University</p>
+        <p class="hero-venue">IEEE Robotics and Automation Letters (RA-L), 2027</p>
       </div>
 
       <a class="hero-scroll" href="#abstract" aria-label="Scroll down">
@@ -499,6 +500,12 @@ section { padding: 28px 0; }
 
 .hero-affil {
   font-size: clamp(1.2rem, 2.6vw, 1.8rem);
+  opacity: 0.85;
+}
+
+.hero-venue {
+  margin-top: 14px;
+  font-size: clamp(0.88rem, 2vw, 1.4rem);
   opacity: 0.85;
 }
 
